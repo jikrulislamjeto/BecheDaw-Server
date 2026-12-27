@@ -1487,3 +1487,124 @@ app.patch('/seller-applications/:id/status', verifyToken, verifyAdmin, async (re
     });
 });
 
+// ── Routes: orders ───────────────────────────────────────────────────────────
+
+function makeOrderNumber() {
+    return `BD-${Date.now().toString(36).toUpperCase()}-${randomBytes(2)
+        .toString('hex')
+        .toUpperCase()}`;
+}
+
+function isApprovedSellerUser(user) {
+    return (
+        String(user?.role ?? '').toLowerCase() === 'seller' &&
+        String(user?.sellerStatus ?? '').toLowerCase() === 'approved'
+    );
+}
+
+function canReadOrder(order, user) {
+    const id = String(user?._id ?? '');
+    const role = String(user?.role ?? '').toLowerCase();
+
+    if (role === 'admin') return true;
+    if (String(order.buyerId) === id) return true;
+    if (role === 'seller') {
+        return isApprovedSellerUser(user) && String(order.sellerId) === id;
+    }
+    return false;
+}
+
+app.post('/orders', verifyToken, verifyPurchaser, async (req, res) => {
+    const body = req.body ?? {};
+    const listingId = readText(body.listingId);
+    const quantity = body.quantity === undefined ? 1 : Number(body.quantity);
+    const shippingAddress = readText(body.shippingAddress);
+    const phone = readText(body.phone ?? req.user.phone);
+    const note = readText(body.note);
+
+    if (!listingId) {
+        return res.status(400).send({ message: 'Missing listing id.' });
+    }
+
+    if (!Number.isInteger(quantity) || quantity < 1) {
+        return res.status(400).send({ message: 'Quantity must be a whole number of at least 1.' });
+    }
+
+    if (shippingAddress.length < 5) {
+        return res.status(400).send({ message: 'Please provide a complete shipping address.' });
+    }
+
+    if (!phone || phone.replace(/\D/g, '').length < 6) {
+        return res.status(400).send({ message: 'Please provide a contact phone number.' });
+    }
+
+    const listing = await findListingById(listingId);
+
+    if (!listing) {
+        return res.status(404).send({ message: 'Listing not found.' });
+    }
+
+    if (
+        String(listing.status).toLowerCase() !== 'approved' ||
+        listing.isArchived === true
+    ) {
+        return res.status(400).send({
+            message: 'This listing is not available for purchase.',
+            code: 'LISTING_UNAVAILABLE',
+        });
+    }
+
+    const available = Number.isFinite(Number(listing.quantity)) ? Number(listing.quantity) : 1;
+    if (quantity > available) {
+        return res.status(400).send({
+            message: `Only ${available} unit(s) of this listing are available.`,
+        });
+    }
+
+    if (String(listing.seller?.id ?? '') === String(req.user._id)) {
+        return res.status(400).send({ message: 'You cannot order your own listing.' });
+    }
+
+    // Amounts are always derived from the server-side listing document.
+    const unitPrice = Number(listing.price) || 0;
+    const subtotal = Math.round(unitPrice * quantity * 100) / 100;
+    const shippingFee = 0;
+    const totalAmount = Math.round((subtotal + shippingFee) * 100) / 100;
+    const now = new Date().toISOString();
+
+    const order = {
+        orderNumber: makeOrderNumber(),
+        listingId: String(listing._id),
+        listingTitle: readText(listing.title) || 'Listing',
+        listingImage: listing.imageUrl ?? listing.images?.[0] ?? '',
+        listingCategory: readText(listing.category),
+        unitPrice,
+        quantity,
+        subtotal,
+        shippingFee,
+        totalAmount,
+        currency: 'BDT',
+        buyerId: String(req.user._id),
+        buyerName: readText(req.user.name),
+        buyerEmail: readText(req.user.email),
+        buyerPhone: phone,
+        shippingAddress,
+        note,
+        sellerId: String(listing.seller?.id ?? ''),
+        sellerName: readText(listing.seller?.name),
+        sellerEmail: readText(listing.seller?.email),
+        status: 'pending',
+        paymentStatus: 'unpaid',
+        transactionId: null,
+        createdAt: now,
+        updatedAt: now,
+    };
+
+    const result = await orders.insertOne(order);
+
+    res.status(201).send({
+        success: true,
+        orderId: result.insertedId.toString(),
+        order: { ...order, id: result.insertedId.toString() },
+    });
+});
