@@ -655,3 +655,135 @@ app.patch('/users/:id/role', verifyToken, verifyAdmin, async (req, res) => {
     res.send({ success: true, user: serializeUser(user) });
 });
 
+// ── Routes: categories ───────────────────────────────────────────────────────
+
+function slugify(value) {
+    return readText(value)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+}
+
+app.get('/categories', async (req, res) => {
+    const result = await categories.find({}).sort({ name: 1 }).toArray();
+
+    res.set('Cache-Control', 'no-store');
+    res.send(result.map(serializeDoc));
+});
+
+app.get('/categories/:slug', async (req, res) => {
+    const key = readText(req.params.slug);
+    const category = await categories.findOne({
+        $or: [{ slug: exactInsensitive(key) }, { name: exactInsensitive(key) }],
+    });
+
+    if (!category) {
+        return res.status(404).send({ message: 'Category not found.' });
+    }
+
+    res.set('Cache-Control', 'no-store');
+    res.send(serializeDoc(category));
+});
+
+app.post('/categories', verifyToken, verifyAdmin, async (req, res) => {
+    const body = req.body ?? {};
+    const name = readText(body.name);
+    const description = readText(body.description);
+    const slug = slugify(body.slug || name);
+
+    if (name.length < 2) {
+        return res.status(400).send({ message: 'Category name must be at least 2 characters.' });
+    }
+
+    if (!slug) {
+        return res.status(400).send({ message: 'Category slug is required.' });
+    }
+
+    const existing = await categories.findOne({ slug });
+    if (existing) {
+        return res.status(409).send({ message: 'A category with that slug already exists.' });
+    }
+
+    const now = new Date().toISOString();
+    const category = { name, slug, description, createdAt: now, updatedAt: now };
+    const result = await categories.insertOne(category);
+
+    res.status(201).send({ success: true, category: { ...category, id: result.insertedId.toString() } });
+});
+
+app.patch('/categories/:id', verifyToken, verifyAdmin, async (req, res) => {
+    const body = req.body ?? {};
+    const update = {};
+
+    if (body.name !== undefined) {
+        const name = readText(body.name);
+        if (name.length < 2) {
+            return res.status(400).send({ message: 'Category name must be at least 2 characters.' });
+        }
+        update.name = name;
+    }
+
+    if (body.description !== undefined) {
+        update.description = readText(body.description);
+    }
+
+    if (body.slug !== undefined) {
+        const slug = slugify(body.slug);
+        if (!slug) {
+            return res.status(400).send({ message: 'Category slug cannot be empty.' });
+        }
+        update.slug = slug;
+    }
+
+    if (Object.keys(update).length === 0) {
+        return res.status(400).send({ message: 'No category fields to update.' });
+    }
+
+    update.updatedAt = new Date().toISOString();
+
+    const updated = await categories.findOneAndUpdate(
+        idFilter(req.params.id),
+        { $set: update },
+        { returnDocument: 'after' }
+    );
+
+    if (!updated) {
+        return res.status(404).send({ message: 'Category not found.' });
+    }
+
+    res.send({ success: true, category: serializeDoc(updated) });
+});
+
+app.delete('/categories/:id', verifyToken, verifyAdmin, async (req, res) => {
+    const category = await categories.findOne(idFilter(req.params.id));
+
+    if (!category) {
+        return res.status(404).send({ message: 'Category not found.' });
+    }
+
+    const associatedFilter = {
+        $or: [
+            { categorySlug: exactInsensitive(category.slug) },
+            { category: exactInsensitive(category.name) },
+            ...(category._id ? [{ categoryId: String(category._id) }] : []),
+        ],
+    };
+    const associatedListings = await listings.countDocuments(associatedFilter);
+
+    if (associatedListings > 0) {
+        return res.status(409).send({
+            message: `Cannot delete "${category.name}" because ${associatedListings} listing(s) are still associated with it. Remove or reassign those listings first.`,
+            code: 'CATEGORY_HAS_LISTINGS',
+            listings: associatedListings,
+        });
+    }
+
+    const result = await categories.deleteOne({ _id: category._id });
+
+    if (result.deletedCount === 0) {
+        return res.status(404).send({ message: 'Category not found.' });
+    }
+
+    res.send({ success: true });
+});
+
