@@ -392,3 +392,157 @@ function parseImages(body) {
     return { images };
 }
 
+// ── Auth / RBAC middleware ───────────────────────────────────────────────────
+
+const CLOSED_CLIENT_ERRORS = new Set([
+    'MongoTopologyClosedError',
+    'MongoNotConnectedError',
+    'MongoClientClosedError',
+    'MongoPoolClosedError',
+]);
+
+/**
+ * Verifies the Better Auth JWT sent by the client app.
+ *
+ * Better Auth's jwt plugin signs short-lived EdDSA JWTs whose public keys live
+ * in the shared `jwks` collection. The API verifies tokens locally instead of
+ * calling the Next.js server, then loads the live user document so role and
+ * sellerStatus changes take effect immediately. Resolved user is attached as
+ * `req.user`.
+ */
+async function resolveUserFromToken(token) {
+    const { kid } = decodeProtectedHeader(token);
+
+    if (!kid || !ObjectId.isValid(kid)) {
+        throw new Error('Invalid token key id.');
+    }
+
+    const key = await jwks.findOne({ _id: new ObjectId(kid) });
+
+    if (!key) {
+        throw new Error('Signing key not found.');
+    }
+
+    const publicKey = await importJWK(JSON.parse(key.publicKey), key.alg ?? 'EdDSA');
+    const { payload } = await jwtVerify(token, publicKey, {
+        algorithms: [key.alg ?? 'EdDSA'],
+    });
+
+    const userId = payload.sub ?? payload.id;
+
+    if (!userId || !ObjectId.isValid(String(userId))) {
+        throw new Error('Invalid token subject.');
+    }
+
+    const user = await users.findOne({ _id: new ObjectId(String(userId)) });
+
+    if (!user) {
+        throw new Error('User no longer exists.');
+    }
+
+    return user;
+}
+
+async function verifyToken(req, res, next) {
+    const authHeader = req.headers.authorization;
+
+    if (!authHeader?.startsWith('Bearer ')) {
+        return res.status(401).send({ message: 'Unauthorized' });
+    }
+
+    const token = authHeader.slice('Bearer '.length).trim();
+
+    if (!token) {
+        return res.status(401).send({ message: 'Unauthorized' });
+    }
+
+    try {
+        req.user = await resolveUserFromToken(token);
+        return next();
+    } catch (error) {
+        console.warn('Rejected API token:', error.message);
+        return res.status(401).send({ message: 'Unauthorized' });
+    }
+}
+
+async function optionalUser(req, res, next) {
+    const authHeader = req.headers.authorization;
+
+    if (authHeader?.startsWith('Bearer ')) {
+        const token = authHeader.slice('Bearer '.length).trim();
+
+        if (token) {
+            try {
+                req.user = await resolveUserFromToken(token);
+            } catch {
+                req.user = null;
+            }
+        }
+    }
+
+    return next();
+}
+
+const ROLE_NAMES = ['user', 'seller', 'admin'];
+
+function requireRoles(...allowedRoles) {
+    return (req, res, next) => {
+        const role = String(req.user?.role ?? '').toLowerCase();
+
+        if (!allowedRoles.includes(role)) {
+            return res.status(403).send({
+                message: `Forbidden: only ${allowedRoles.join(' or ')} accounts can access this endpoint.`,
+            });
+        }
+
+        return next();
+    };
+}
+
+const verifyAdmin = requireRoles('admin');
+
+/**
+ * Buyers and approved sellers can place orders and review completed
+ * purchases. Pending or rejected sellers are not approved purchasers yet.
+ */
+function verifyPurchaser(req, res, next) {
+    const role = String(req.user?.role ?? '').toLowerCase();
+
+    if (role === 'user') {
+        return next();
+    }
+
+    if (
+        role === 'seller' &&
+        String(req.user?.sellerStatus ?? '').toLowerCase() === 'approved'
+    ) {
+        return next();
+    }
+
+    return res.status(403).send({
+        message: 'Forbidden: only buyers and approved sellers can access this endpoint.',
+    });
+}
+
+function verifyApprovedSeller(req, res, next) {
+    const role = String(req.user?.role ?? '').toLowerCase();
+
+    if (role !== 'seller') {
+        return res.status(403).send({
+            message: 'Forbidden: only approved sellers can access this endpoint.',
+        });
+    }
+
+    const sellerStatus = String(req.user?.sellerStatus ?? '').toLowerCase();
+
+    if (sellerStatus !== 'approved') {
+        return res.status(403).send({
+            message: 'Your seller account is not approved yet.',
+            code: 'SELLER_NOT_APPROVED',
+            sellerStatus: req.user?.sellerStatus ?? null,
+        });
+    }
+
+    return next();
+}
+
