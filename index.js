@@ -244,3 +244,151 @@ async function seedCategories() {
 await ensureIndexes();
 await seedCategories();
 
+// ── Shared helpers ───────────────────────────────────────────────────────────
+
+function readText(value) {
+    return typeof value === 'string' ? value.trim() : '';
+}
+
+function firstQueryValue(value) {
+    return Array.isArray(value) ? value[0] : value;
+}
+
+function escapeRegExp(value) {
+    return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function exactInsensitive(value) {
+    return new RegExp(`^${escapeRegExp(String(value).trim())}$`, 'i');
+}
+
+function containsInsensitive(value) {
+    return new RegExp(escapeRegExp(String(value).trim()), 'i');
+}
+
+/**
+ * Reads a query param by any of the given names. Key casing is ignored and
+ * aliases are tolerated (`q` -> search, `min_price` -> minPrice, ...).
+ */
+function readParam(params, ...names) {
+    for (const name of names) {
+        if (params[name] !== undefined) return params[name];
+    }
+
+    const wanted = new Set(names.map((name) => name.toLowerCase()));
+    for (const [key, value] of Object.entries(params)) {
+        if (wanted.has(key.toLowerCase())) return value;
+    }
+
+    return undefined;
+}
+
+function toNumber(value) {
+    const raw = firstQueryValue(value);
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+const MAX_LIMIT = 100;
+
+function parseLimit(value) {
+    const raw = firstQueryValue(value);
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 1) return undefined;
+    return Math.min(parsed, MAX_LIMIT);
+}
+
+function parsePage(value) {
+    const raw = firstQueryValue(value);
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 1) return undefined;
+    return parsed;
+}
+
+function idFilter(id) {
+    const value = String(id ?? '');
+    const filters = [{ id: value }];
+
+    if (ObjectId.isValid(value)) {
+        filters.unshift({ _id: new ObjectId(value) });
+    }
+
+    return { $or: filters };
+}
+
+function serializeDoc(document) {
+    if (!document) return document;
+    return {
+        ...document,
+        id: document._id ? String(document._id) : String(document.id ?? ''),
+    };
+}
+
+function serializeUser(user) {
+    if (!user) return null;
+    const id = String(user._id ?? user.id ?? '');
+    return {
+        id,
+        _id: id,
+        name: user.name ?? '',
+        email: user.email ?? '',
+        image: user.image ?? '',
+        role: String(user.role ?? 'user').toLowerCase(),
+        sellerStatus: user.sellerStatus ?? null,
+        phone: user.phone ?? '',
+        address: user.address ?? '',
+        emailVerified: Boolean(user.emailVerified),
+        createdAt: user.createdAt ?? null,
+        updatedAt: user.updatedAt ?? null,
+    };
+}
+
+function userFilter(user) {
+    const id = String(user?.id ?? user?._id ?? '');
+    const filters = [{ id }];
+
+    if (user?._id) {
+        filters.unshift({ _id: user._id });
+    } else if (ObjectId.isValid(id)) {
+        filters.unshift({ _id: new ObjectId(id) });
+    }
+
+    return { $or: filters };
+}
+
+function isValidHttpUrl(value) {
+    try {
+        const url = new URL(value);
+        return ['http:', 'https:'].includes(url.protocol);
+    } catch {
+        return false;
+    }
+}
+
+function parseImages(body) {
+    const raw = body?.images ?? body?.imageUrls ?? (body?.imageUrl ? [body.imageUrl] : []);
+
+    const values = Array.isArray(raw)
+        ? raw
+        : typeof raw === 'string'
+          ? raw.split(/[\n,]+/)
+          : [];
+
+    const images = values
+        .map((value) => (typeof value === 'string' ? value.trim() : ''))
+        .filter(Boolean);
+
+    if (images.length > 6) {
+        return { error: 'A listing can have at most 6 images.' };
+    }
+
+    if (images.some((image) => !isValidHttpUrl(image))) {
+        return { error: 'Image links must be valid http(s) URLs.' };
+    }
+
+    return { images };
+}
+
