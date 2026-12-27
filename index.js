@@ -1298,3 +1298,116 @@ app.delete('/listings/:id', verifyToken, async (req, res) => {
         deletedId: String(listing._id),
     });
 });
+
+// ── Routes: seller applications ──────────────────────────────────────────────
+
+async function findSellerApplicationById(id) {
+    const value = readText(String(id ?? ''));
+    if (!value) return null;
+    return sellerApplications.findOne(idFilter(value));
+}
+
+app.post('/seller-applications', verifyToken, async (req, res) => {
+    const body = req.body ?? {};
+    const role = String(req.user.role ?? '').toLowerCase();
+
+    if (role === 'admin') {
+        return res.status(400).send({ message: 'Admins do not need a seller application.' });
+    }
+
+    if (role === 'seller' && String(req.user.sellerStatus ?? '').toLowerCase() === 'approved') {
+        return res.status(409).send({ message: 'Your seller account is already approved.' });
+    }
+
+    const phone = readText(body.phone ?? req.user.phone);
+    const address = readText(body.address ?? req.user.address);
+    const businessName = readText(body.businessName);
+    const city = readText(body.city);
+    const categoryFocus = readText(body.categoryFocus);
+    const experience = readText(body.experience);
+
+    if (!phone || phone.replace(/\D/g, '').length < 6) {
+        return res.status(400).send({ message: 'Please provide a valid contact phone number.' });
+    }
+
+    if (address.length < 5) {
+        return res.status(400).send({ message: 'Please provide your full address.' });
+    }
+
+    if (experience.length > 1000) {
+        return res.status(400).send({ message: 'Experience must be 1000 characters or fewer.' });
+    }
+
+    const userId = String(req.user._id);
+    const existing = await sellerApplications.findOne({ userId });
+    const now = new Date().toISOString();
+
+    const application = {
+        userId,
+        applicantName: readText(req.user.name),
+        applicantEmail: readText(req.user.email),
+        phone,
+        businessName,
+        address,
+        city,
+        categoryFocus,
+        experience,
+        status: 'pending',
+        reviewNote: '',
+        reviewedAt: null,
+        reviewedBy: null,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+    };
+
+    if (existing) {
+        await sellerApplications.updateOne(
+            { _id: existing._id },
+            { $set: application }
+        );
+    } else {
+        await sellerApplications.insertOne(application);
+    }
+
+    // Applying puts the account into the pending-seller state. Seller APIs
+    // stay blocked until an admin approves the application.
+    await users.updateOne(userFilter(req.user), {
+        $set: {
+            role: 'seller',
+            sellerStatus: 'pending',
+            phone,
+            address,
+            updatedAt: now,
+        },
+    });
+
+    const saved = await sellerApplications.findOne({ userId });
+
+    res.status(existing ? 200 : 201).send({
+        success: true,
+        application: serializeDoc(saved),
+    });
+});
+
+app.get('/seller-applications/me', verifyToken, async (req, res) => {
+    const application = await sellerApplications.findOne({
+        userId: String(req.user._id),
+    });
+
+    res.set('Cache-Control', 'no-store');
+    res.send({
+        application: application ? serializeDoc(application) : null,
+        role: String(req.user.role ?? 'user').toLowerCase(),
+        sellerStatus: req.user.sellerStatus ?? null,
+    });
+});
+
+app.get('/seller-applications', verifyToken, verifyAdmin, async (req, res) => {
+    const status = readText(firstQueryValue(readParam(req.query, 'status'))).toLowerCase();
+    const filter = SELLER_APPLICATION_STATUSES.includes(status) ? { status } : {};
+
+    const result = await sellerApplications.find(filter).sort({ createdAt: -1 }).toArray();
+
+    res.set('Cache-Control', 'no-store');
+    res.send(result.map(serializeDoc));
+});
