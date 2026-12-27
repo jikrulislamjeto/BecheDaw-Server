@@ -1801,3 +1801,98 @@ app.get('/payments/status', verifyToken, async (req, res) => {
     });
 });
 
+// ── Routes: reviews ──────────────────────────────────────────────────────────
+
+app.get('/reviews/mine', verifyToken, async (req, res) => {
+    const result = await reviews
+        .find({ buyerId: String(req.user._id) })
+        .sort({ createdAt: -1 })
+        .toArray();
+
+    res.set('Cache-Control', 'no-store');
+    res.send(result.map(serializeDoc));
+});
+
+app.get('/listings/:id/reviews', async (req, res) => {
+    const listing = await findListingById(req.params.id);
+
+    if (!listing) {
+        return res.status(404).send({ message: 'Listing not found.' });
+    }
+
+    const result = await reviews
+        .find({ listingId: String(listing._id) })
+        .sort({ createdAt: -1 })
+        .toArray();
+
+    res.set('Cache-Control', 'no-store');
+    res.send(result.map(serializeDoc));
+});
+
+app.post('/reviews', verifyToken, verifyPurchaser, async (req, res) => {
+    const body = req.body ?? {};
+    const orderId = readText(body.orderId);
+    const rating = Number(body.rating);
+    const comment = readText(body.comment);
+
+    if (!orderId) {
+        return res.status(400).send({ message: 'Missing order id.' });
+    }
+
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+        return res.status(400).send({ message: 'Rating must be a whole number from 1 to 5.' });
+    }
+
+    if (comment.length < 2 || comment.length > 1000) {
+        return res.status(400).send({ message: 'Review comment must be between 2 and 1000 characters.' });
+    }
+
+    const order = await orders.findOne(idFilter(orderId));
+
+    if (!order) {
+        return res.status(404).send({ message: 'Order not found.' });
+    }
+
+    if (String(order.buyerId) !== String(req.user._id)) {
+        return res.status(403).send({ message: 'Forbidden: you can only review your own orders.' });
+    }
+
+    if (String(order.status).toLowerCase() !== 'delivered') {
+        return res.status(400).send({
+            message: 'You can only review an order after it has been delivered.',
+        });
+    }
+
+    const existing = await reviews.findOne({ orderId: String(order._id) });
+
+    if (existing) {
+        return res.status(409).send({ message: 'You have already reviewed this order.' });
+    }
+
+    const now = new Date().toISOString();
+    const review = {
+        orderId: String(order._id),
+        listingId: String(order.listingId),
+        sellerId: String(order.sellerId ?? ''),
+        buyerId: String(req.user._id),
+        buyerName: readText(req.user.name),
+        rating,
+        comment,
+        createdAt: now,
+        updatedAt: now,
+    };
+
+    try {
+        const result = await reviews.insertOne(review);
+        res.status(201).send({
+            success: true,
+            review: { ...review, id: result.insertedId.toString() },
+        });
+    } catch (error) {
+        if (error?.code === 11000) {
+            return res.status(409).send({ message: 'You have already reviewed this order.' });
+        }
+        throw error;
+    }
+});
+
