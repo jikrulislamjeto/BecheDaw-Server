@@ -1896,3 +1896,55 @@ app.post('/reviews', verifyToken, verifyPurchaser, async (req, res) => {
     }
 });
 
+// ── Routes: admin dashboard stats ────────────────────────────────────────────
+
+app.get('/admin/listings', verifyToken, verifyAdmin, async (req, res) => {
+    const status = readText(firstQueryValue(readParam(req.query, 'status'))).toLowerCase();
+    const filter = {
+        isArchived: { $ne: true },
+        ...(LISTING_STATUSES.includes(status) ? { status } : {}),
+    };
+
+    const result = await listings.find(filter).sort({ createdAt: -1 }).toArray();
+
+    res.set('Cache-Control', 'no-store');
+    res.send(result.map(serializeDoc));
+});
+
+app.get('/admin/stats', verifyToken, verifyAdmin, async (req, res) => {
+    const [userCount, listingStats, orderStats, applicationStats, revenueAgg] =
+        await Promise.all([
+            users.countDocuments(),
+            listings
+                .aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }])
+                .toArray(),
+            orders
+                .aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }])
+                .toArray(),
+            sellerApplications
+                .aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }])
+                .toArray(),
+            orders
+                .aggregate([
+                    { $match: { paymentStatus: 'paid' } },
+                    { $group: { _id: null, total: { $sum: '$totalAmount' } } },
+                ])
+                .toArray(),
+        ]);
+
+    const toMap = (rows) =>
+        rows.reduce((accumulator, row) => {
+            accumulator[row._id ?? 'unknown'] = row.count;
+            return accumulator;
+        }, {});
+
+    res.set('Cache-Control', 'no-store');
+    res.send({
+        users: userCount,
+        listings: toMap(listingStats),
+        orders: toMap(orderStats),
+        sellerApplications: toMap(applicationStats),
+        revenue: revenueAgg[0]?.total ?? 0,
+    });
+});
+
