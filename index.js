@@ -1035,3 +1035,42 @@ app.get('/listings/:id', optionalUser, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.send(serializeDoc(listing));
 });
+
+// Public, dedicated view counter for the listing details page. It intentionally
+// only increments approved, non-archived listings and never runs from GET
+// requests or unrelated listing queries.
+app.post('/listings/:id/view', async (req, res) => {
+    const listingId = readText(req.params.id);
+
+    if (!listingId) {
+        return res.status(404).send({ message: 'Listing not found.' });
+    }
+
+    const listing = await findListingById(listingId);
+
+    if (
+        !listing ||
+        listing.isArchived === true ||
+        String(listing.status ?? '').toLowerCase() !== 'approved'
+    ) {
+        return res.status(404).send({ message: 'Listing not found.' });
+    }
+
+    const updated = await listings.findOneAndUpdate(
+        { _id: listing._id, status: 'approved', isArchived: { $ne: true } },
+        { $inc: { views: 1 } },
+        { returnDocument: 'after' }
+    );
+
+    if (!updated) {
+        return res.status(404).send({ message: 'Listing not found.' });
+    }
+
+    res.set('Cache-Control', 'no-store');
+    res.send({
+        success: true,
+        listingId: String(updated._id),
+        views: Number(updated.views) || 0,
+    });
+});
+
