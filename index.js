@@ -1074,3 +1074,165 @@ app.post('/listings/:id/view', async (req, res) => {
     });
 });
 
+app.post('/listings', verifyToken, verifyApprovedSeller, async (req, res) => {
+    const body = req.body ?? {};
+    const category = await resolveCategory(body.category ?? body.categorySlug);
+
+    if (!category) {
+        return res.status(400).send({ message: 'Choose a valid category.' });
+    }
+
+    const { update, error } = validateListingFields(body);
+
+    if (error) {
+        return res.status(400).send({ message: error });
+    }
+
+    const now = new Date().toISOString();
+    const listing = {
+        ...update,
+        category: category.name,
+        categorySlug: category.slug,
+        quantity: update.quantity ?? 1,
+        images: update.images ?? [],
+        imageUrl: update.images?.[0] ?? '',
+        brand: update.brand ?? '',
+        tags: update.tags ?? [],
+        seller: {
+            id: String(req.user._id),
+            name: readText(req.user.name),
+            email: readText(req.user.email),
+            image: readText(req.user.image),
+        },
+        status: 'pending',
+        featured: false,
+        views: 0,
+        createdAt: now,
+        updatedAt: now,
+    };
+
+    const result = await listings.insertOne(listing);
+
+    res.status(201).send({
+        success: true,
+        listingId: result.insertedId.toString(),
+        data: { ...listing, id: result.insertedId.toString() },
+    });
+});
+
+app.patch('/listings/:id/status', verifyToken, verifyAdmin, async (req, res) => {
+    const requested = readText(req.body?.status).toLowerCase();
+
+    if (!LISTING_STATUSES.includes(requested)) {
+        return res.status(400).send({
+            message: `Invalid listing status. Use one of: ${LISTING_STATUSES.join(', ')}.`,
+        });
+    }
+
+    const now = new Date().toISOString();
+    const updated = await listings.findOneAndUpdate(
+        idFilter(req.params.id),
+        {
+            $set: {
+                status: requested,
+                reviewedAt: now,
+                reviewedBy: String(req.user._id),
+                updatedAt: now,
+            },
+        },
+        { returnDocument: 'after' }
+    );
+
+    if (!updated) {
+        return res.status(404).send({ message: 'Listing not found.' });
+    }
+
+    res.send({ success: true, listing: serializeDoc(updated), data: serializeDoc(updated) });
+});
+
+app.patch('/listings/:id', verifyToken, async (req, res) => {
+    const listing = await findListingById(req.params.id);
+
+    if (!listing) {
+        return res.status(404).send({ message: 'Listing not found.' });
+    }
+
+    const role = String(req.user.role ?? '').toLowerCase();
+    const isAdmin = role === 'admin';
+    const isApprovedSeller =
+        role === 'seller' && String(req.user.sellerStatus ?? '').toLowerCase() === 'approved';
+    const isOwner = isApprovedSeller && isListingSeller(listing, req.user);
+
+    if (!isAdmin && !isOwner) {
+        return res.status(403).send({
+            message: 'Forbidden: you can only update your own listings.',
+        });
+    }
+
+    if (listing.isArchived === true) {
+        return res.status(409).send({
+            message: 'Archived listings cannot be edited.',
+            code: 'LISTING_ARCHIVED',
+        });
+    }
+
+    const body = req.body ?? {};
+    const categoryValue =
+        body.category !== undefined ? body.category : body.categorySlug;
+
+    let category = null;
+    if (categoryValue !== undefined) {
+        category = await resolveCategory(categoryValue);
+        if (!category) {
+            return res.status(400).send({ message: 'Choose a valid category.' });
+        }
+    }
+
+    const { update, error } = validateListingFields(body, { partial: true });
+
+    if (error) {
+        return res.status(400).send({ message: error });
+    }
+
+    if (body.status !== undefined) {
+        if (!isAdmin) {
+            return res.status(403).send({
+                message: 'Only admins can change a listing status.',
+            });
+        }
+        const status = readText(body.status).toLowerCase();
+        if (!LISTING_STATUSES.includes(status)) {
+            return res.status(400).send({
+                message: `Invalid listing status. Use one of: ${LISTING_STATUSES.join(', ')}.`,
+            });
+        }
+        update.status = status;
+    }
+
+    if (category) {
+        update.category = category.name;
+        update.categorySlug = category.slug;
+    }
+
+    if (update.images !== undefined) {
+        update.imageUrl = update.images[0] ?? '';
+    }
+
+    if (!isAdmin) {
+        update.status = 'pending';
+    }
+
+    if (Object.keys(update).length === 0) {
+        return res.status(400).send({ message: 'No listing fields to update.' });
+    }
+
+    update.updatedAt = new Date().toISOString();
+
+    const updated = await listings.findOneAndUpdate(
+        { _id: listing._id },
+        { $set: update },
+        { returnDocument: 'after' }
+    );
+
+    res.send({ success: true, listing: serializeDoc(updated), data: serializeDoc(updated) });
+});
