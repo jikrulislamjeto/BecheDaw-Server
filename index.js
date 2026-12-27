@@ -1411,3 +1411,79 @@ app.get('/seller-applications', verifyToken, verifyAdmin, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.send(result.map(serializeDoc));
 });
+
+app.patch('/seller-applications/:id/status', verifyToken, verifyAdmin, async (req, res) => {
+    const requested = readText(req.body?.status).toLowerCase();
+
+    if (!SELLER_APPLICATION_STATUSES.includes(requested)) {
+        return res.status(400).send({
+            message: `Invalid application status. Use one of: ${SELLER_APPLICATION_STATUSES.join(', ')}.`,
+        });
+    }
+
+    const application = await findSellerApplicationById(req.params.id);
+
+    if (!application) {
+        return res.status(404).send({ message: 'Seller application not found.' });
+    }
+
+    const applicantFilter = ObjectId.isValid(application.userId)
+        ? { _id: new ObjectId(application.userId) }
+        : { id: application.userId };
+    const applicant = await users.findOne(applicantFilter);
+
+    if (!applicant) {
+        return res.status(404).send({ message: 'Applicant account not found.' });
+    }
+
+    const now = new Date().toISOString();
+    const reviewNote = readText(req.body?.reviewNote);
+
+    const updatedApplication = await sellerApplications.findOneAndUpdate(
+        { _id: application._id },
+        {
+            $set: {
+                status: requested,
+                reviewNote,
+                reviewedAt: now,
+                reviewedBy: String(req.user._id),
+                updatedAt: now,
+            },
+        },
+        { returnDocument: 'after' }
+    );
+
+    if (requested === 'rejected') {
+        await users.updateOne(applicantFilter, {
+            $set: {
+                role: 'user',
+                sellerStatus: null,
+                updatedAt: now,
+            },
+            $unset: { sellerApprovedAt: '' },
+        });
+    } else if (requested === 'approved') {
+        await users.updateOne(applicantFilter, {
+            $set: {
+                role: 'seller',
+                sellerStatus: 'approved',
+                sellerApprovedAt: now,
+                updatedAt: now,
+            },
+        });
+    } else {
+        await users.updateOne(applicantFilter, {
+            $set: {
+                role: 'seller',
+                sellerStatus: 'pending',
+                updatedAt: now,
+            },
+        });
+    }
+
+    res.send({
+        success: true,
+        application: serializeDoc(updatedApplication),
+    });
+});
+
