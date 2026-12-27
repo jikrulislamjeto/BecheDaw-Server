@@ -787,3 +787,214 @@ app.delete('/categories/:id', verifyToken, verifyAdmin, async (req, res) => {
     res.send({ success: true });
 });
 
+// ── Routes: listings ─────────────────────────────────────────────────────────
+
+const LISTING_SORTS = {
+    newest: { createdAt: -1 },
+    oldest: { createdAt: 1 },
+    'price-asc': { price: 1 },
+    'price-desc': { price: -1 },
+    popular: { views: -1, createdAt: -1 },
+    popularity: { views: -1, createdAt: -1 },
+    views: { views: -1, createdAt: -1 },
+    'most-viewed': { views: -1, createdAt: -1 },
+};
+
+function getListingSort(sort) {
+    const key = String(firstQueryValue(sort) ?? '').trim().toLowerCase();
+    return LISTING_SORTS[key] ?? LISTING_SORTS.newest;
+}
+
+/**
+ * Builds a MongoDB filter from listing query params. Public callers can only
+ * ever read approved listings; admin/seller views use the explicit status.
+ */
+function buildListingFilter(params = {}, { includeNonApproved = false } = {}) {
+    const clauses = [{ isArchived: { $ne: true } }];
+
+    if (!includeNonApproved) {
+        clauses.push({ status: 'approved' });
+    }
+
+    const search = readText(firstQueryValue(readParam(params, 'search', 'q')));
+    if (search) {
+        const pattern = containsInsensitive(search);
+        clauses.push({
+            $or: [
+                { title: pattern },
+                { description: pattern },
+                { category: pattern },
+                { categorySlug: pattern },
+                { location: pattern },
+                { brand: pattern },
+                { tags: pattern },
+            ],
+        });
+    }
+
+    const category = readText(firstQueryValue(readParam(params, 'category')));
+    if (category) {
+        clauses.push({
+            $or: [
+                { categorySlug: exactInsensitive(category) },
+                { category: exactInsensitive(category) },
+            ],
+        });
+    }
+
+    const condition = readText(firstQueryValue(readParam(params, 'condition')));
+    if (condition) clauses.push({ condition: exactInsensitive(condition) });
+
+    const location = readText(firstQueryValue(readParam(params, 'location')));
+    if (location) clauses.push({ location: containsInsensitive(location) });
+
+    const sellerId = readText(firstQueryValue(readParam(params, 'sellerId', 'seller_id')));
+    if (sellerId) clauses.push({ 'seller.id': String(sellerId) });
+
+    const status = readText(firstQueryValue(readParam(params, 'status'))).toLowerCase();
+    if (includeNonApproved && LISTING_STATUSES.includes(status)) {
+        clauses.push({ status });
+    }
+
+    const minPrice = toNumber(readParam(params, 'minPrice', 'min_price'));
+    const maxPrice = toNumber(readParam(params, 'maxPrice', 'max_price'));
+    if (minPrice !== undefined || maxPrice !== undefined) {
+        const price = {};
+        if (minPrice !== undefined) price.$gte = minPrice;
+        if (maxPrice !== undefined) price.$lte = maxPrice;
+        clauses.push({ price });
+    }
+
+    return clauses.length > 0 ? { $and: clauses } : {};
+}
+
+async function findListingById(id) {
+    const value = readText(String(id ?? ''));
+    if (!value) return null;
+    return listings.findOne(idFilter(value));
+}
+
+function isListingSeller(listing, user) {
+    return Boolean(
+        listing?.seller?.id &&
+            user?._id &&
+            String(listing.seller.id) === String(user._id)
+    );
+}
+
+async function resolveCategory(value) {
+    const key = readText(value);
+    if (!key) return null;
+
+    return categories.findOne({
+        $or: [{ slug: exactInsensitive(key) }, { name: exactInsensitive(key) }],
+    });
+}
+
+function validateListingFields(body, { partial = false } = {}) {
+    const update = {};
+
+    const titleProvided = body.title !== undefined || body.name !== undefined;
+    if (!partial || titleProvided) {
+        const title = readText(body.title ?? body.name);
+        if (title.length < 3 || title.length > 120) {
+            return { error: 'Title must be between 3 and 120 characters.' };
+        }
+        update.title = title;
+    }
+
+    if (!partial || body.description !== undefined) {
+        const description = readText(body.description);
+        if (description.length < 10 || description.length > 4000) {
+            return { error: 'Description must be between 10 and 4000 characters.' };
+        }
+        update.description = description;
+    }
+
+    if (!partial || body.price !== undefined) {
+        const price = Number(body.price);
+        if (!Number.isFinite(price) || price <= 0) {
+            return { error: 'Price must be a positive number.' };
+        }
+        update.price = Math.round(price * 100) / 100;
+    }
+
+    if (!partial || body.condition !== undefined) {
+        if (!isValidCondition(body.condition)) {
+            return {
+                error: `Condition must be one of: ${LISTING_CONDITIONS.join(', ')}.`,
+            };
+        }
+        update.condition = normalizeCondition(body.condition);
+    }
+
+    if (!partial || body.location !== undefined) {
+        const location = readText(body.location);
+        if (location.length < 2 || location.length > 120) {
+            return { error: 'Location must be between 2 and 120 characters.' };
+        }
+        update.location = location;
+    }
+
+    if (body.brand !== undefined) {
+        update.brand = readText(body.brand);
+    }
+
+    if (body.tags !== undefined) {
+        const tags = Array.isArray(body.tags)
+            ? body.tags
+            : typeof body.tags === 'string'
+              ? body.tags.split(',')
+              : [];
+        update.tags = tags
+            .map((tag) => readText(tag).toLowerCase())
+            .filter(Boolean)
+            .slice(0, 12);
+    }
+
+    if (body.quantity !== undefined) {
+        const quantity = Number(body.quantity);
+        if (!Number.isInteger(quantity) || quantity < 1 || quantity > 999) {
+            return { error: 'Quantity must be a whole number between 1 and 999.' };
+        }
+        update.quantity = quantity;
+    }
+
+    if (
+        !partial ||
+        body.images !== undefined ||
+        body.imageUrls !== undefined ||
+        body.imageUrl !== undefined
+    ) {
+        const parsed = parseImages(body);
+        if (parsed.error) return { error: parsed.error };
+        update.images = parsed.images;
+        update.imageUrl = parsed.images[0] ?? '';
+    }
+
+    return { update };
+}
+
+app.get('/listings', async (req, res) => {
+    const filter = buildListingFilter(req.query);
+    const page = parsePage(readParam(req.query, 'page', 'pageNumber', 'page_number'));
+    const requestedLimit = parseLimit(readParam(req.query, 'limit', 'pageSize', 'page_size'));
+    const limit = requestedLimit ?? (page !== undefined ? 12 : undefined);
+    const total = await listings.countDocuments(filter);
+    const totalPages = limit !== undefined ? Math.max(1, Math.ceil(total / limit)) : 1;
+    const cursor = listings
+        .find(filter)
+        .sort(getListingSort(readParam(req.query, 'sort')));
+
+    if (limit !== undefined) cursor.limit(limit);
+    if (page !== undefined && limit !== undefined) cursor.skip((page - 1) * limit);
+
+    const result = await cursor.toArray();
+
+    res.set('Cache-Control', 'no-store');
+    res.set('X-Total-Count', String(total));
+    res.set('X-Total-Pages', String(totalPages));
+    res.set('X-Page', String(page ?? 1));
+    res.set('X-Page-Size', String(limit ?? total));
+    res.send(result.map(serializeDoc));
+});
