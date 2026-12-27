@@ -1665,3 +1665,78 @@ app.get('/orders/:id', verifyToken, async (req, res) => {
     res.send(serializeDoc(order));
 });
 
+app.patch('/orders/:id/status', verifyToken, async (req, res) => {
+    const requested = readText(req.body?.status).toLowerCase();
+
+    if (!ORDER_STATUSES.includes(requested)) {
+        return res.status(400).send({
+            message: `Invalid order status. Use one of: ${ORDER_STATUSES.join(', ')}.`,
+        });
+    }
+
+    const order = await orders.findOne(idFilter(req.params.id));
+
+    if (!order) {
+        return res.status(404).send({ message: 'Order not found.' });
+    }
+
+    const role = String(req.user.role ?? '').toLowerCase();
+    const requesterId = String(req.user._id);
+    const isAdmin = role === 'admin';
+    const isBuyer = order.buyerId === requesterId;
+    const isSeller = order.sellerId === requesterId && isApprovedSellerUser(req.user);
+    const current = String(order.status ?? '').toLowerCase();
+    const terminal = ['delivered', 'cancelled', 'refunded'];
+
+    if (requested === 'delivered') {
+        if (!isBuyer) {
+            return res.status(403).send({
+                message: 'Only the buyer who owns this order can confirm delivery.',
+            });
+        }
+
+        if (current !== 'shipped') {
+            return res.status(400).send({
+                message: 'Only shipped orders can be marked as delivered.',
+            });
+        }
+    } else if (!isAdmin) {
+        if (isBuyer) {
+            if (requested !== 'cancelled' || !['pending', 'confirmed'].includes(current)) {
+                return res.status(403).send({
+                    message: 'Buyers can only cancel pending or confirmed orders.',
+                });
+            }
+        } else if (isSeller) {
+            if (
+                requested === 'refunded' ||
+                requested === 'pending' ||
+                terminal.includes(current)
+            ) {
+                return res.status(403).send({
+                    message: 'Sellers can confirm, ship or cancel active orders.',
+                });
+            }
+        } else {
+            return res.status(403).send({
+                message: 'Forbidden: you cannot update this order.',
+            });
+        }
+    }
+
+    const now = new Date().toISOString();
+    const update = { status: requested, updatedAt: now };
+
+    if (requested === 'refunded' && String(order.paymentStatus).toLowerCase() === 'paid') {
+        update.paymentStatus = 'refunded';
+    }
+
+    const updated = await orders.findOneAndUpdate(
+        { _id: order._id },
+        { $set: update },
+        { returnDocument: 'after' }
+    );
+
+    res.send({ success: true, order: serializeDoc(updated), data: serializeDoc(updated) });
+});
+
