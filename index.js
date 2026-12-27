@@ -998,3 +998,40 @@ app.get('/listings', async (req, res) => {
     res.set('X-Page-Size', String(limit ?? total));
     res.send(result.map(serializeDoc));
 });
+
+app.get('/listings/mine', verifyToken, verifyApprovedSeller, async (req, res) => {
+    const filter = {
+        'seller.id': String(req.user._id),
+        isArchived: { $ne: true },
+    };
+    const status = readText(firstQueryValue(readParam(req.query, 'status'))).toLowerCase();
+
+    if (LISTING_STATUSES.includes(status)) {
+        filter.status = status;
+    }
+
+    const result = await listings.find(filter).sort({ createdAt: -1 }).toArray();
+
+    res.set('Cache-Control', 'no-store');
+    res.send(result.map(serializeDoc));
+});
+
+app.get('/listings/:id', optionalUser, async (req, res) => {
+    const listing = await findListingById(req.params.id);
+
+    if (!listing) {
+        return res.status(404).send({ message: 'Listing not found.' });
+    }
+
+    const isApproved = String(listing.status).toLowerCase() === 'approved';
+    const isArchived = listing.isArchived === true;
+    const isAdmin = String(req.user?.role ?? '').toLowerCase() === 'admin';
+    const isOwner = isListingSeller(listing, req.user);
+
+    if (!isApproved && !isArchived && !isAdmin && !isOwner) {
+        return res.status(404).send({ message: 'Listing not found.' });
+    }
+
+    res.set('Cache-Control', 'no-store');
+    res.send(serializeDoc(listing));
+});
