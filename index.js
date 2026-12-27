@@ -1948,3 +1948,21 @@ app.get('/admin/stats', verifyToken, verifyAdmin, async (req, res) => {
     });
 });
 
+// ── 404 / error handling ─────────────────────────────────────────────────────
+
+app.use((req, res) => {
+    res.status(404).send({ message: `Route not found: ${req.method} ${req.originalUrl}` });
+});
+
+// Express 5 forwards rejected async handlers here.
+app.use((err, req, res, next) => {
+    console.error('BecheDaw API error:', err);
+    res.status(500).send({ message: 'Internal server error.' });
+});
+
+app.listen(port, () => {
+    console.log(`Bechedaw server running on port ${port} (database: ${DB_NAME})`);
+});
+
+// Required when deploying the API to Vercel.
+export default app;
