@@ -1740,3 +1740,64 @@ app.patch('/orders/:id/status', verifyToken, async (req, res) => {
     res.send({ success: true, order: serializeDoc(updated), data: serializeDoc(updated) });
 });
 
+// ── Routes: payments (read foundation, gateway wiring lands in next phase) ───
+
+app.get('/payments', verifyToken, async (req, res) => {
+    const role = String(req.user.role ?? '').toLowerCase();
+    const clauses = [];
+
+    if (role === 'admin') {
+        const buyerId = readText(firstQueryValue(readParam(req.query, 'buyerId', 'buyer_id')));
+        const sellerId = readText(firstQueryValue(readParam(req.query, 'sellerId', 'seller_id')));
+        const orderId = readText(firstQueryValue(readParam(req.query, 'orderId', 'order_id')));
+        if (buyerId) clauses.push({ buyerId });
+        if (sellerId) clauses.push({ sellerId });
+        if (orderId) clauses.push({ orderId });
+    } else if (role === 'seller') {
+        if (!isApprovedSellerUser(req.user)) {
+            return res.status(403).send({
+                message: 'Your seller account is not approved yet.',
+                code: 'SELLER_NOT_APPROVED',
+            });
+        }
+        clauses.push({ sellerId: String(req.user._id) });
+    } else {
+        clauses.push({ buyerId: String(req.user._id) });
+    }
+
+    const filter = clauses.length > 0 ? { $and: clauses } : {};
+    const result = await payments.find(filter).sort({ createdAt: -1 }).toArray();
+
+    res.set('Cache-Control', 'no-store');
+    res.send(result.map(serializeDoc));
+});
+
+app.get('/payments/status', verifyToken, async (req, res) => {
+    const orderId = readText(firstQueryValue(readParam(req.query, 'orderId', 'order_id')));
+
+    if (!orderId) {
+        return res.status(400).send({ message: 'Missing orderId.' });
+    }
+
+    const order = await orders.findOne(idFilter(orderId));
+
+    if (!order) {
+        return res.status(404).send({ message: 'Order not found.' });
+    }
+
+    if (!canReadOrder(order, req.user)) {
+        return res.status(403).send({ message: 'Forbidden: you cannot view this payment.' });
+    }
+
+    const payment = await payments.findOne({ orderId: String(order._id) });
+
+    res.set('Cache-Control', 'no-store');
+    res.send({
+        orderId: String(order._id),
+        orderStatus: order.status,
+        paymentStatus: order.paymentStatus ?? 'unpaid',
+        transactionId: order.transactionId ?? payment?.transactionId ?? null,
+        payment: payment ? serializeDoc(payment) : null,
+    });
+});
+
