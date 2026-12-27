@@ -546,3 +546,56 @@ function verifyApprovedSeller(req, res, next) {
     return next();
 }
 
+// ── Constants ────────────────────────────────────────────────────────────────
+
+const LISTING_CONDITIONS = ['new', 'like-new', 'good', 'fair', 'for-parts'];
+const LISTING_STATUSES = ['pending', 'approved', 'rejected'];
+const SELLER_APPLICATION_STATUSES = ['pending', 'approved', 'rejected'];
+const ORDER_STATUSES = [
+    'pending',
+    'confirmed',
+    'shipped',
+    'delivered',
+    'cancelled',
+    'refunded',
+];
+const PAYMENT_STATUSES = ['unpaid', 'paid', 'failed', 'refunded'];
+const SELLER_STATUSES = ['pending', 'approved', 'rejected'];
+
+function normalizeCondition(value) {
+    return readText(value).toLowerCase();
+}
+
+function isValidCondition(value) {
+    return LISTING_CONDITIONS.includes(normalizeCondition(value));
+}
+
+// ── Routes: health & profile ─────────────────────────────────────────────────
+
+app.get('/', (req, res) => {
+    res.send({
+        service: 'BecheDaw API',
+        status: 'running',
+        database: DB_NAME,
+    });
+});
+
+app.get('/health', async (req, res) => {
+    try {
+        await database.command({ ping: 1 });
+        res.send({
+            status: 'ok',
+            service: 'bechedaw-api',
+            database: DB_NAME,
+            timestamp: new Date().toISOString(),
+        });
+    } catch (error) {
+        res.status(503).send({ status: 'unavailable', message: 'Database unavailable.' });
+    }
+});
+
+app.get('/users/me', verifyToken, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.send({ user: serializeUser(req.user) });
+});
+
