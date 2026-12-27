@@ -599,3 +599,59 @@ app.get('/users/me', verifyToken, (req, res) => {
     res.send({ user: serializeUser(req.user) });
 });
 
+// ── Routes: users (admin) ────────────────────────────────────────────────────
+
+app.get('/users', verifyToken, verifyAdmin, async (req, res) => {
+    const roleFilter = readText(firstQueryValue(readParam(req.query, 'role'))).toLowerCase();
+    const filter = ROLE_NAMES.includes(roleFilter) ? { role: exactInsensitive(roleFilter) } : {};
+
+    const result = await users.find(filter).sort({ createdAt: -1 }).toArray();
+
+    res.set('Cache-Control', 'no-store');
+    res.send(result.map(serializeUser));
+});
+
+app.patch('/users/:id/role', verifyToken, verifyAdmin, async (req, res) => {
+    const id = readText(req.params.id);
+    const requestedRole = readText(req.body?.role).toLowerCase();
+    const role = ROLE_NAMES.find((candidate) => candidate === requestedRole);
+
+    if (!role) {
+        return res.status(400).send({
+            message: `Invalid role. Use one of: ${ROLE_NAMES.join(', ')}.`,
+        });
+    }
+
+    if (!ObjectId.isValid(id)) {
+        return res.status(400).send({ message: 'Invalid user id.' });
+    }
+
+    const update = { role, updatedAt: new Date().toISOString() };
+
+    if (role === 'seller') {
+        const requestedStatus = readText(req.body?.sellerStatus).toLowerCase();
+        if (requestedStatus) {
+            if (!SELLER_STATUSES.includes(requestedStatus)) {
+                return res.status(400).send({
+                    message: `Invalid sellerStatus. Use one of: ${SELLER_STATUSES.join(', ')}.`,
+                });
+            }
+            update.sellerStatus = requestedStatus;
+        }
+    } else if (role === 'user') {
+        update.sellerStatus = null;
+    }
+
+    const user = await users.findOneAndUpdate(
+        { _id: new ObjectId(id) },
+        { $set: update },
+        { returnDocument: 'after' }
+    );
+
+    if (!user) {
+        return res.status(404).send({ message: 'User not found.' });
+    }
+
+    res.send({ success: true, user: serializeUser(user) });
+});
+
