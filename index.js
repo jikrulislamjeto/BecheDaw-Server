@@ -1236,3 +1236,65 @@ app.patch('/listings/:id', verifyToken, async (req, res) => {
 
     res.send({ success: true, listing: serializeDoc(updated), data: serializeDoc(updated) });
 });
+
+app.delete('/listings/:id', verifyToken, async (req, res) => {
+    const listing = await findListingById(req.params.id || req.query?.id);
+
+    if (!listing) {
+        return res.status(404).send({ message: 'Listing not found.' });
+    }
+
+    const role = String(req.user.role ?? '').toLowerCase();
+    const isAdmin = role === 'admin';
+    const isApprovedSeller =
+        role === 'seller' && String(req.user.sellerStatus ?? '').toLowerCase() === 'approved';
+    const isOwner = isApprovedSeller && isListingSeller(listing, req.user);
+
+    if (!isAdmin && !isOwner) {
+        return res.status(403).send({
+            message: 'Forbidden: you can only delete your own listings.',
+        });
+    }
+
+    if (listing.isArchived === true) {
+        return res.send({
+            success: true,
+            archived: true,
+            deletedId: String(listing._id),
+        });
+    }
+
+    const listingIds = [...new Set([String(listing._id), String(listing.id ?? '')].filter(Boolean))];
+    const orderCount = await orders.countDocuments({
+        listingId: { $in: listingIds },
+    });
+
+    if (orderCount > 0) {
+        const now = new Date().toISOString();
+        await listings.updateOne(
+            { _id: listing._id },
+            {
+                $set: {
+                    isArchived: true,
+                    archivedAt: now,
+                    updatedAt: now,
+                },
+            }
+        );
+
+        return res.send({
+            success: true,
+            archived: true,
+            orderCount,
+            deletedId: String(listing._id),
+        });
+    }
+
+    await listings.deleteOne({ _id: listing._id });
+
+    res.send({
+        success: true,
+        archived: false,
+        deletedId: String(listing._id),
+    });
+});
