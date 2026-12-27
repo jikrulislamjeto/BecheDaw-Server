@@ -1608,3 +1608,60 @@ app.post('/orders', verifyToken, verifyPurchaser, async (req, res) => {
         order: { ...order, id: result.insertedId.toString() },
     });
 });
+
+app.get('/orders', verifyToken, async (req, res) => {
+    const role = String(req.user.role ?? '').toLowerCase();
+    const status = readText(firstQueryValue(readParam(req.query, 'status'))).toLowerCase();
+    const clauses = [];
+
+    if (role === 'admin') {
+        const buyerId = readText(firstQueryValue(readParam(req.query, 'buyerId', 'buyer_id')));
+        const sellerId = readText(firstQueryValue(readParam(req.query, 'sellerId', 'seller_id')));
+        if (buyerId) clauses.push({ buyerId });
+        if (sellerId) clauses.push({ sellerId });
+    } else if (role === 'seller') {
+        const view = readText(
+            firstQueryValue(readParam(req.query, 'view', 'scope'))
+        ).toLowerCase();
+        if (view === 'buyer' || view === 'purchases') {
+            clauses.push({ buyerId: String(req.user._id) });
+        } else {
+            if (!isApprovedSellerUser(req.user)) {
+                return res.status(403).send({
+                    message: 'Your seller account is not approved yet.',
+                    code: 'SELLER_NOT_APPROVED',
+                    sellerStatus: req.user.sellerStatus ?? null,
+                });
+            }
+            clauses.push({ sellerId: String(req.user._id) });
+        }
+    } else {
+        clauses.push({ buyerId: String(req.user._id) });
+    }
+
+    if (ORDER_STATUSES.includes(status)) {
+        clauses.push({ status });
+    }
+
+    const filter = clauses.length > 0 ? { $and: clauses } : {};
+    const result = await orders.find(filter).sort({ createdAt: -1 }).toArray();
+
+    res.set('Cache-Control', 'no-store');
+    res.send(result.map(serializeDoc));
+});
+
+app.get('/orders/:id', verifyToken, async (req, res) => {
+    const order = await orders.findOne(idFilter(req.params.id));
+
+    if (!order) {
+        return res.status(404).send({ message: 'Order not found.' });
+    }
+
+    if (!canReadOrder(order, req.user)) {
+        return res.status(403).send({ message: 'Forbidden: you cannot view this order.' });
+    }
+
+    res.set('Cache-Control', 'no-store');
+    res.send(serializeDoc(order));
+});
+
