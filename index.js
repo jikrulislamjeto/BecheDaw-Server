@@ -98,3 +98,149 @@ app.use((req, res, next) => {
     next();
 });
 
+// ── MongoDB connection ───────────────────────────────────────────────────────
+
+const mongoUri =
+    process.env.MONGODB_URI ||
+    (process.env.DB_USER && process.env.DB_PASSWORD
+        ? `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASSWORD}@cluster0.3ylmuh3.mongodb.net/`
+        : null);
+
+if (!mongoUri) {
+    throw new Error('Missing MongoDB credentials. Set MONGODB_URI or DB_USER and DB_PASSWORD.');
+}
+
+const client = new MongoClient(mongoUri);
+
+/**
+ * `mongodb+srv://` URIs are resolved with Node's own DNS resolver (c-ares).
+ * If the machine hands Node a dead DNS server, fall back to public resolvers.
+ */
+async function ensureSrvResolution(hostname) {
+    const srvRecord = `_mongodb._tcp.${hostname}`;
+
+    try {
+        return await dns.promises.resolveSrv(srvRecord);
+    } catch (err) {
+        const fallbackServers = ['1.1.1.1', '8.8.8.8'];
+        console.warn(
+            `DNS SRV lookup failed (${err.code}). Retrying with ${fallbackServers.join(', ')}...`
+        );
+        dns.setServers(fallbackServers);
+        return dns.promises.resolveSrv(srvRecord);
+    }
+}
+
+export async function connectToMongoDB() {
+    try {
+        if (mongoUri.startsWith('mongodb+srv://')) {
+            const hostMatch = mongoUri.match(/^mongodb\+srv:\/\/(?:[^@]+@)?([^/?]+)/);
+            if (hostMatch?.[1]) {
+                await ensureSrvResolution(hostMatch[1]);
+            }
+        }
+
+        await client.connect();
+        await client.db().command({ ping: 1 });
+        console.log(`You successfully connected to MongoDB (${DB_NAME})!`);
+        return client;
+    } catch (err) {
+        console.error('Failed to connect to MongoDB:', err.message);
+        throw err;
+    }
+}
+
+const connectedClient = await connectToMongoDB();
+const database = connectedClient.db(DB_NAME);
+const users = database.collection('user');
+const jwks = database.collection('jwks');
+const categories = database.collection('categories');
+const listings = database.collection('listings');
+const orders = database.collection('orders');
+const payments = database.collection('payments');
+const reviews = database.collection('reviews');
+const sellerApplications = database.collection('sellerApplications');
+
+// ── Reference data / indexes ─────────────────────────────────────────────────
+
+const DEFAULT_CATEGORIES = [
+    {
+        slug: 'electronics',
+        name: 'Electronics',
+        description: 'Phones, laptops, cameras, audio and everyday gadgets.',
+    },
+    {
+        slug: 'fashion',
+        name: 'Fashion & Beauty',
+        description: 'Clothing, shoes, bags, watches and accessories.',
+    },
+    {
+        slug: 'home-living',
+        name: 'Home & Living',
+        description: 'Furniture, appliances, decor and kitchen essentials.',
+    },
+    {
+        slug: 'books-education',
+        name: 'Books & Education',
+        description: 'Textbooks, novels, stationery and study equipment.',
+    },
+    {
+        slug: 'sports-outdoors',
+        name: 'Sports & Outdoors',
+        description: 'Fitness gear, bicycles, camping and outdoor equipment.',
+    },
+    {
+        slug: 'gaming-hobbies',
+        name: 'Gaming & Hobbies',
+        description: 'Consoles, games, collectibles and musical instruments.',
+    },
+    {
+        slug: 'vehicles-parts',
+        name: 'Vehicles & Parts',
+        description: 'Bicycles, motorbike parts and car accessories.',
+    },
+    {
+        slug: 'other',
+        name: 'Other',
+        description: 'Anything else worth passing on to a new owner.',
+    },
+];
+
+async function ensureIndexes() {
+    await Promise.all([
+        categories.createIndex({ slug: 1 }, { unique: true }).catch(() => {}),
+        listings.createIndex({ status: 1, createdAt: -1 }).catch(() => {}),
+        listings.createIndex({ categorySlug: 1 }).catch(() => {}),
+        listings.createIndex({ 'seller.id': 1 }).catch(() => {}),
+        orders.createIndex({ buyerId: 1, createdAt: -1 }).catch(() => {}),
+        orders.createIndex({ sellerId: 1, createdAt: -1 }).catch(() => {}),
+        orders.createIndex({ status: 1 }).catch(() => {}),
+        payments.createIndex({ orderId: 1 }).catch(() => {}),
+        payments
+            .createIndex({ transactionId: 1 }, { unique: true, sparse: true })
+            .catch(() => {}),
+        reviews.createIndex({ orderId: 1 }, { unique: true }).catch(() => {}),
+        reviews.createIndex({ listingId: 1 }).catch(() => {}),
+        sellerApplications.createIndex({ userId: 1 }, { unique: true }).catch(() => {}),
+    ]);
+}
+
+async function seedCategories() {
+    const count = await categories.countDocuments();
+
+    if (count > 0) return;
+
+    const now = new Date().toISOString();
+    const documents = DEFAULT_CATEGORIES.map((category) => ({
+        ...category,
+        createdAt: now,
+        updatedAt: now,
+    }));
+
+    await categories.insertMany(documents);
+    console.log(`Seeded ${documents.length} default categories.`);
+}
+
+await ensureIndexes();
+await seedCategories();
+
