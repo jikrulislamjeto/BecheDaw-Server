@@ -49,18 +49,28 @@ Copy `.env.example` to `.env` (never commit `.env`):
 PORT=5000
 NODE_ENV=development
 DB_NAME=bechedawdb
-MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/
+
+# MongoDB connection (provide MONGODB_URI or DB_USER + DB_PASSWORD)
+MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/?retryWrites=true&w=majority
+# DB_USER=
+# DB_PASSWORD=
+
+# Allowed frontend origin(s), comma-separated for multiple domains
 CLIENT_URL=http://localhost:3000
-# Optional: exact IPs/CIDRs of trusted reverse proxies. Unset by default.
-TRUSTED_PROXY_CIDRS=
+# CORS_ORIGINS=https://your-client.vercel.app
+# Optional: exact IPs/CIDRs of trusted reverse proxies for AI rate limiting. Unset by default.
+# TRUSTED_PROXY_CIDRS=
 
 # Stripe Checkout (no webhooks)
-STRIPE_SECRET_KEY=sk_test_...
+STRIPE_SECRET_KEY=sk_test_replace_with_your_stripe_secret_key
 STRIPE_CURRENCY=bdt
 
 # Google Gemini (Bechedaw Assistant)
-GEMINI_API_KEY=...
+GEMINI_API_KEY=replace_with_your_gemini_api_key
 GEMINI_MODEL=gemini-2.5-flash
+
+# Optional demo seed seller password
+# DEMO_SELLER_PASSWORD=ChangeMe123
 ```
 
 The server still boots cleanly when `STRIPE_SECRET_KEY` or `GEMINI_API_KEY` are unset:
